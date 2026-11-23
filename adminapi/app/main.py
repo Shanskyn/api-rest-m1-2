@@ -1,15 +1,24 @@
 import os
+from typing import Literal
 import requests
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
+from pydantic import BaseModel, Field
 
 app = FastAPI(title="API d'administration de conteneurs")
 
 DOCKER_API_URL = os.environ.get("DOCKER_API_URL", "http://127.0.0.1:2375").rstrip("/")
 ETIQUETTE = "adminapi.managed"
 
+
+class ConteneurACreer(BaseModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9-]{1,30}$")
+    image: Literal["nginx:alpine", "redis:alpine", "httpd:alpine"]
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
 
 @app.get("/containers")
 def lister_containers():
@@ -23,7 +32,6 @@ def lister_containers():
     resultat = []
     for c in containers:
         labels = c.get("Labels") or {}
-        # Ne garder que les conteneurs avec le label adminapi.managed=true
         if labels.get(ETIQUETTE) == "true":
             nom = c["Names"][0].lstrip("/") if c.get("Names") else c["Id"][:12]
             resultat.append({
@@ -34,8 +42,10 @@ def lister_containers():
             })
     return resultat
 
+
 @app.get("/containers/{id}")
 def detail_container(id: str):
+    """Sert aussi de fonction de vérification pour les autres routes."""
     try:
         res = requests.get(f"{DOCKER_API_URL}/containers/{id}/json", timeout=5)
     except requests.RequestException:
@@ -57,3 +67,96 @@ def detail_container(id: str):
         "image": detail.get("Config", {}).get("Image", ""),
         "state": detail.get("State", {}).get("Status", "")
     }
+
+
+# --- POST /containers
+@app.post("/containers", status_code=201)
+def creer_container(data: ConteneurACreer):
+    try:
+        res = requests.post(
+            f"{DOCKER_API_URL}/containers/create",
+            params={"name": data.name},
+            json={"Image": data.image, "Labels": {ETIQUETTE: "true"}},
+            timeout=10,
+        )
+    except requests.RequestException:
+        raise HTTPException(status_code=502, detail="Erreur de connexion à l'API Docker")
+
+    # 409 si le nom est déjà utilisé
+    if res.status_code == 409:
+        raise HTTPException(status_code=409, detail="Nom déjà utilisé")
+    if res.status_code == 404:
+        raise HTTPException(status_code=404, detail="Image absente de la machine")
+    if res.status_code != 201:
+        raise HTTPException(status_code=502, detail="Erreur lors de la création du conteneur")
+
+    ident = res.json()["Id"]
+
+    try:
+        res_start = requests.post(f"{DOCKER_API_URL}/containers/{ident}/start", timeout=10)
+    except requests.RequestException:
+        raise HTTPException(status_code=502, detail="Erreur de connexion à l'API Docker")
+
+    if res_start.status_code not in (204, 304):
+        raise HTTPException(status_code=502, detail="Erreur lors du démarrage du conteneur")
+
+    return detail_container(ident)
+
+
+# --- POST /containers/{id}/stop
+@app.post("/containers/{id}/stop")
+def arreter_container(id: str):
+    detail_container(id)
+
+    try:
+        res = requests.post(f"{DOCKER_API_URL}/containers/{id}/stop", params={"t": 2}, timeout=30)
+    except requests.RequestException:
+        raise HTTPException(status_code=502, detail="Erreur de connexion à l'API Docker")
+
+    if res.status_code == 304:
+        raise HTTPException(status_code=409, detail="Conteneur déjà arrêté")
+    if res.status_code == 404:
+        raise HTTPException(status_code=404, detail="Conteneur inconnu")
+    if res.status_code != 204:
+        raise HTTPException(status_code=502, detail="Erreur lors de l'arrêt du conteneur")
+
+    return detail_container(id)
+
+
+# --- POST /containers/{id}/start
+@app.post("/containers/{id}/start")
+def demarrer_container(id: str):
+    detail_container(id)
+
+    try:
+        res = requests.post(f"{DOCKER_API_URL}/containers/{id}/start", timeout=10)
+    except requests.RequestException:
+        raise HTTPException(status_code=502, detail="Erreur de connexion à l'API Docker")
+
+    if res.status_code == 304:
+        raise HTTPException(status_code=409, detail="Conteneur déjà démarré")
+    if res.status_code == 404:
+        raise HTTPException(status_code=404, detail="Conteneur inconnu")
+    if res.status_code != 204:
+        raise HTTPException(status_code=502, detail="Erreur lors du démarrage du conteneur")
+
+    return detail_container(id)
+
+
+# --- DELETE /containers/{id}
+@app.delete("/containers/{id}", status_code=204)
+def supprimer_container(id: str):
+    detail_container(id)
+
+    try:
+        res = requests.delete(f"{DOCKER_API_URL}/containers/{id}", params={"force": "true"}, timeout=30)
+    except requests.RequestException:
+        raise HTTPException(status_code=502, detail="Erreur de connexion à l'API Docker")
+
+    if res.status_code == 404:
+        raise HTTPException(status_code=404, detail="Conteneur inconnu")
+    if res.status_code != 204:
+        raise HTTPException(status_code=502, detail="Erreur lors de la suppression")
+
+    # 204 sans corps car osef
+    return Response(status_code=204)
