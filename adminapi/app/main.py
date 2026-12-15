@@ -5,7 +5,7 @@ from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from app import netbox_client
-from app.securite import exiger_admin, exiger_lecture
+from app.securite import exiger_admin, exiger_lecture, exiger_webhook
 
 app = FastAPI(title="API d'administration de conteneurs")
 
@@ -16,6 +16,11 @@ ETIQUETTE = "adminapi.managed"
 class ConteneurACreer(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{1,30}$")
     image: Literal["nginx:alpine", "redis:alpine", "httpd:alpine"]
+
+
+class Alerte(BaseModel):
+    alert: Literal["container_down"]
+    container: str = Field(pattern=r"^[a-z][a-z0-9-]{1,30}$")
 
 
 @app.get("/health")
@@ -175,3 +180,29 @@ def supprimer_container(id: str):
 
     netbox_client.supprimer_vm(conteneur["name"])
     return Response(status_code=204)
+
+
+# --- POST /webhooks/alerts
+@app.post("/webhooks/alerts", status_code=202, dependencies=[Depends(exiger_webhook)])
+def recevoir_alerte(alerte: Alerte):
+    conteneur = detail_container(alerte.container)
+
+    if conteneur["state"] == "running":
+        return {"status": "ignored", "container": conteneur["name"]}
+
+    try:
+        res = requests.post(
+            f"{DOCKER_API_URL}/containers/{conteneur['id']}/restart",
+            params={"t": 2},
+            timeout=30,
+        )
+    except requests.RequestException:
+        raise HTTPException(status_code=502, detail="Erreur de connexion à l'API Docker")
+
+    if res.status_code == 404:
+        raise HTTPException(status_code=404, detail="Conteneur inconnu")
+    if res.status_code != 204:
+        raise HTTPException(status_code=502, detail="Erreur lors du redémarrage du conteneur")
+
+    netbox_client.changer_statut_vm(conteneur["name"], "active")
+    return {"status": "restarted", "container": conteneur["name"]}
