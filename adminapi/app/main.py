@@ -2,6 +2,7 @@ import os
 from typing import Literal
 import requests
 from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from app import netbox_client
@@ -11,6 +12,7 @@ app = FastAPI(title="API d'administration de conteneurs")
 
 DOCKER_API_URL = os.environ.get("DOCKER_API_URL", "http://127.0.0.1:2375").rstrip("/")
 ETIQUETTE = "adminapi.managed"
+remediations_total = 0
 
 
 class ConteneurACreer(BaseModel):
@@ -185,6 +187,7 @@ def supprimer_container(id: str):
 # --- POST /webhooks/alerts
 @app.post("/webhooks/alerts", status_code=202, dependencies=[Depends(exiger_webhook)])
 def recevoir_alerte(alerte: Alerte):
+    global remediations_total
     conteneur = detail_container(alerte.container)
 
     if conteneur["state"] == "running":
@@ -204,5 +207,29 @@ def recevoir_alerte(alerte: Alerte):
     if res.status_code != 204:
         raise HTTPException(status_code=502, detail="Erreur lors du redémarrage du conteneur")
 
+    remediations_total += 1
     netbox_client.changer_statut_vm(conteneur["name"], "active")
     return {"status": "restarted", "container": conteneur["name"]}
+
+
+# --- GET /metrics
+@app.get("/metrics", response_class=PlainTextResponse)
+def metriques():
+    containers = lister_containers()
+    compteurs = {"running": 0, "exited": 0}
+    for c in containers:
+        etat = c["state"]
+        compteurs[etat] = compteurs.get(etat, 0) + 1
+
+    lignes = [
+        "# HELP adminapi_containers Nombre de conteneurs gérés par état",
+        "# TYPE adminapi_containers gauge",
+    ]
+    for etat, nombre in compteurs.items():
+        lignes.append(f'adminapi_containers{{state="{etat}"}} {nombre}')
+    lignes.extend([
+        "# HELP adminapi_remediations_total Nombre total de remédiations déclenchées par webhook",
+        "# TYPE adminapi_remediations_total counter",
+        f"adminapi_remediations_total {remediations_total}",
+    ])
+    return "\n".join(lignes) + "\n"
