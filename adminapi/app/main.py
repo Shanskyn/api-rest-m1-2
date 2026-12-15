@@ -25,12 +25,20 @@ class Alerte(BaseModel):
     container: str = Field(pattern=r"^[a-z][a-z0-9-]{1,30}$")
 
 
-@app.get("/health")
+@app.get("/health", summary="Vérifie l'état de santé de l'API")
 def health():
     return {"status": "ok"}
 
 
-@app.get("/containers", dependencies=[Depends(exiger_lecture)])
+@app.get(
+    "/containers",
+    summary="Liste les conteneurs gérés",
+    dependencies=[Depends(exiger_lecture)],
+    responses={
+        401: {"description": "Token absent ou inconnu"},
+        502: {"description": "API Docker injoignable"},
+    },
+)
 def lister_containers():
     try:
         res = requests.get(f"{DOCKER_API_URL}/containers/json?all=true", timeout=5)
@@ -53,7 +61,16 @@ def lister_containers():
     return resultat
 
 
-@app.get("/containers/{id}", dependencies=[Depends(exiger_lecture)])
+@app.get(
+    "/containers/{id}",
+    summary="Affiche le détail d'un conteneur géré",
+    dependencies=[Depends(exiger_lecture)],
+    responses={
+        401: {"description": "Token absent ou inconnu"},
+        404: {"description": "Conteneur inconnu ou non géré"},
+        502: {"description": "API Docker injoignable"},
+    },
+)
 def detail_container(id: str):
     """Sert aussi de fonction de vérification pour les autres routes."""
     try:
@@ -80,7 +97,19 @@ def detail_container(id: str):
 
 
 # --- POST /containers
-@app.post("/containers", status_code=201, dependencies=[Depends(exiger_admin)])
+@app.post(
+    "/containers",
+    status_code=201,
+    summary="Crée et démarre un conteneur géré",
+    dependencies=[Depends(exiger_admin)],
+    responses={
+        401: {"description": "Token absent ou inconnu"},
+        403: {"description": "Action réservée au rôle admin"},
+        404: {"description": "Image absente de la machine"},
+        409: {"description": "Nom déjà utilisé"},
+        502: {"description": "Erreur Docker ou NetBox"},
+    },
+)
 def creer_container(data: ConteneurACreer):
     try:
         res = requests.post(
@@ -124,7 +153,18 @@ def creer_container(data: ConteneurACreer):
 
 
 # --- POST /containers/{id}/stop
-@app.post("/containers/{id}/stop", dependencies=[Depends(exiger_admin)])
+@app.post(
+    "/containers/{id}/stop",
+    summary="Arrête un conteneur géré",
+    dependencies=[Depends(exiger_admin)],
+    responses={
+        401: {"description": "Token absent ou inconnu"},
+        403: {"description": "Action réservée au rôle admin"},
+        404: {"description": "Conteneur inconnu ou non géré"},
+        409: {"description": "Conteneur déjà arrêté"},
+        502: {"description": "Erreur Docker ou NetBox"},
+    },
+)
 def arreter_container(id: str):
     conteneur = detail_container(id)
 
@@ -145,7 +185,18 @@ def arreter_container(id: str):
 
 
 # --- POST /containers/{id}/start
-@app.post("/containers/{id}/start", dependencies=[Depends(exiger_admin)])
+@app.post(
+    "/containers/{id}/start",
+    summary="Démarre un conteneur géré",
+    dependencies=[Depends(exiger_admin)],
+    responses={
+        401: {"description": "Token absent ou inconnu"},
+        403: {"description": "Action réservée au rôle admin"},
+        404: {"description": "Conteneur inconnu ou non géré"},
+        409: {"description": "Conteneur déjà démarré"},
+        502: {"description": "Erreur Docker ou NetBox"},
+    },
+)
 def demarrer_container(id: str):
     conteneur = detail_container(id)
 
@@ -166,7 +217,18 @@ def demarrer_container(id: str):
 
 
 # --- DELETE /containers/{id}
-@app.delete("/containers/{id}", status_code=204, dependencies=[Depends(exiger_admin)])
+@app.delete(
+    "/containers/{id}",
+    status_code=204,
+    summary="Supprime un conteneur géré",
+    dependencies=[Depends(exiger_admin)],
+    responses={
+        401: {"description": "Token absent ou inconnu"},
+        403: {"description": "Action réservée au rôle admin"},
+        404: {"description": "Conteneur inconnu ou non géré"},
+        502: {"description": "Erreur Docker ou NetBox"},
+    },
+)
 def supprimer_container(id: str):
     conteneur = detail_container(id)
 
@@ -185,7 +247,17 @@ def supprimer_container(id: str):
 
 
 # --- POST /webhooks/alerts
-@app.post("/webhooks/alerts", status_code=202, dependencies=[Depends(exiger_webhook)])
+@app.post(
+    "/webhooks/alerts",
+    status_code=202,
+    summary="Reçoit une alerte et redémarre le conteneur",
+    dependencies=[Depends(exiger_webhook)],
+    responses={
+        401: {"description": "Secret webhook absent ou invalide"},
+        404: {"description": "Conteneur inconnu ou non géré"},
+        502: {"description": "Erreur Docker ou NetBox"},
+    },
+)
 def recevoir_alerte(alerte: Alerte):
     global remediations_total
     conteneur = detail_container(alerte.container)
@@ -213,7 +285,12 @@ def recevoir_alerte(alerte: Alerte):
 
 
 # --- GET /metrics
-@app.get("/metrics", response_class=PlainTextResponse)
+@app.get(
+    "/metrics",
+    response_class=PlainTextResponse,
+    summary="Expose les métriques au format Prometheus",
+    responses={502: {"description": "API Docker injoignable"}},
+)
 def metriques():
     containers = lister_containers()
     compteurs = {"running": 0, "exited": 0}
