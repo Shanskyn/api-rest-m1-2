@@ -1,8 +1,10 @@
 import os
 from typing import Literal
 import requests
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
+
+from app.securite import exiger_admin, exiger_lecture
 
 app = FastAPI(title="API d'administration de conteneurs")
 
@@ -20,7 +22,7 @@ def health():
     return {"status": "ok"}
 
 
-@app.get("/containers")
+@app.get("/containers", dependencies=[Depends(exiger_lecture)])
 def lister_containers():
     try:
         res = requests.get(f"{DOCKER_API_URL}/containers/json?all=true", timeout=5)
@@ -43,7 +45,7 @@ def lister_containers():
     return resultat
 
 
-@app.get("/containers/{id}")
+@app.get("/containers/{id}", dependencies=[Depends(exiger_lecture)])
 def detail_container(id: str):
     """Sert aussi de fonction de vérification pour les autres routes."""
     try:
@@ -70,7 +72,7 @@ def detail_container(id: str):
 
 
 # --- POST /containers
-@app.post("/containers", status_code=201)
+@app.post("/containers", status_code=201, dependencies=[Depends(exiger_admin)])
 def creer_container(data: ConteneurACreer):
     try:
         res = requests.post(
@@ -104,7 +106,7 @@ def creer_container(data: ConteneurACreer):
 
 
 # --- POST /containers/{id}/stop
-@app.post("/containers/{id}/stop")
+@app.post("/containers/{id}/stop", dependencies=[Depends(exiger_admin)])
 def arreter_container(id: str):
     detail_container(id)
 
@@ -124,7 +126,7 @@ def arreter_container(id: str):
 
 
 # --- POST /containers/{id}/start
-@app.post("/containers/{id}/start")
+@app.post("/containers/{id}/start", dependencies=[Depends(exiger_admin)])
 def demarrer_container(id: str):
     detail_container(id)
 
@@ -144,7 +146,7 @@ def demarrer_container(id: str):
 
 
 # --- DELETE /containers/{id}
-@app.delete("/containers/{id}", status_code=204)
+@app.delete("/containers/{id}", status_code=204, dependencies=[Depends(exiger_admin)])
 def supprimer_container(id: str):
     detail_container(id)
 
