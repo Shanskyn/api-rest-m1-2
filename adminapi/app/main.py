@@ -4,6 +4,7 @@ import requests
 from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
 
+from app import netbox_client
 from app.securite import exiger_admin, exiger_lecture
 
 app = FastAPI(title="API d'administration de conteneurs")
@@ -102,13 +103,23 @@ def creer_container(data: ConteneurACreer):
     if res_start.status_code not in (204, 304):
         raise HTTPException(status_code=502, detail="Erreur lors du démarrage du conteneur")
 
+    # Compensation : si NetBox échoue, on supprime le conteneur créé
+    try:
+        netbox_client.creer_vm(data.name)
+    except HTTPException:
+        try:
+            requests.delete(f"{DOCKER_API_URL}/containers/{ident}", params={"force": "true"}, timeout=30)
+        except requests.RequestException:
+            pass
+        raise
+
     return detail_container(ident)
 
 
 # --- POST /containers/{id}/stop
 @app.post("/containers/{id}/stop", dependencies=[Depends(exiger_admin)])
 def arreter_container(id: str):
-    detail_container(id)
+    conteneur = detail_container(id)
 
     try:
         res = requests.post(f"{DOCKER_API_URL}/containers/{id}/stop", params={"t": 2}, timeout=30)
@@ -122,13 +133,14 @@ def arreter_container(id: str):
     if res.status_code != 204:
         raise HTTPException(status_code=502, detail="Erreur lors de l'arrêt du conteneur")
 
+    netbox_client.changer_statut_vm(conteneur["name"], "offline")
     return detail_container(id)
 
 
 # --- POST /containers/{id}/start
 @app.post("/containers/{id}/start", dependencies=[Depends(exiger_admin)])
 def demarrer_container(id: str):
-    detail_container(id)
+    conteneur = detail_container(id)
 
     try:
         res = requests.post(f"{DOCKER_API_URL}/containers/{id}/start", timeout=10)
@@ -142,13 +154,14 @@ def demarrer_container(id: str):
     if res.status_code != 204:
         raise HTTPException(status_code=502, detail="Erreur lors du démarrage du conteneur")
 
+    netbox_client.changer_statut_vm(conteneur["name"], "active")
     return detail_container(id)
 
 
 # --- DELETE /containers/{id}
 @app.delete("/containers/{id}", status_code=204, dependencies=[Depends(exiger_admin)])
 def supprimer_container(id: str):
-    detail_container(id)
+    conteneur = detail_container(id)
 
     try:
         res = requests.delete(f"{DOCKER_API_URL}/containers/{id}", params={"force": "true"}, timeout=30)
@@ -160,5 +173,5 @@ def supprimer_container(id: str):
     if res.status_code != 204:
         raise HTTPException(status_code=502, detail="Erreur lors de la suppression")
 
-    # 204 sans corps car osef
+    netbox_client.supprimer_vm(conteneur["name"])
     return Response(status_code=204)
